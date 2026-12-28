@@ -1,4 +1,13 @@
-# Games Vault Web Showroom
+# Games Vault Web Catalogue
+
+[![Preview Demo](https://img.shields.io/badge/Demo-Preview-FF4B4B?logo=github&logoColor=white)](#preview-demo)
+![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+![Vite](https://img.shields.io/badge/Vite-5-646CFF?logo=vite&logoColor=white)
+![Three.js](https://img.shields.io/badge/3D-Three.js-000000?logo=threedotjs&logoColor=white)
+![Express](https://img.shields.io/badge/Express-4.19-000000?logo=express&logoColor=white)
+![Firebase](https://img.shields.io/badge/Database-Firestore-FFCA28?logo=firebase&logoColor=black)
+![Vercel](https://img.shields.io/badge/Deploy-Vercel-000000?logo=vercel&logoColor=white)
+[![License](https://img.shields.io/badge/License-Educational%20%26%20Portfolio-green.svg)](#license)
 
 A web-based gaming handheld showroom built to showcase classic handheld consoles through an interactive 3D experience and product carousel.
 
@@ -575,5 +584,3 @@ Developed by my amazing friends
 - Francent Jienarta
 
 ⭐ If you find this project useful, feel free to leave a star on the repository.
-
-- GamesVault 2026
