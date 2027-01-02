@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import shopeeLogo from '../../assets/shopee.png';
 import tokpedLogo from '../../assets/tokped.png';
-import { isSafeExternalUrl, isSafeImageSrc } from '../../utils/url';
+import { isSafeExternalUrl, isSafeImageSrc, resolveImageUrl } from '../../utils/url';
 
 const SigilMark = () => (
   <svg width="10" height="10" viewBox="0 0 10 10" fill="none" style={{ color: '#8a7a60' }}>
@@ -15,14 +15,15 @@ const SigilMark = () => (
 
 const ProductCard = ({ product }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedImage = resolveImageUrl(product.image);
   const hasShopee = isSafeExternalUrl(product.shopeeLink);
   const hasTokopedia = isSafeExternalUrl(product.tokopediaLink);
-  const hasImage = isSafeImageSrc(product.image) && !imgFailed;
+  const hasImage = isSafeImageSrc(resolvedImage) && !imgFailed;
   const isSold = product.isSold || false;
 
   useEffect(() => {
     setImgFailed(false);
-  }, [product.image]);
+  }, [resolvedImage]);
 
   return (
     <div
@@ -46,7 +47,7 @@ const ProductCard = ({ product }) => {
       <div className="relative overflow-hidden scanlines" style={{ background: '#ccc7b5' }}>
         {hasImage ? (
           <img
-            src={product.image}
+            src={resolvedImage}
             alt={product.name}
             onError={() => setImgFailed(true)}
             className="w-full h-44 object-cover transition-all duration-500 group-hover:scale-105"

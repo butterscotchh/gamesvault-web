@@ -62,12 +62,6 @@ const EXTENSION_MIME_MAP = {
 const UPLOADS_DIR = path.resolve(__dirname, '../uploads');
 const inMemoryUploads = new Map();
 
-function ensureUploadsDir() {
-  if (!fs.existsSync(UPLOADS_DIR)) {
-    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-  }
-}
-
 function resolveSafeUploadPath(filename) {
   if (!/^[a-f0-9-]+\.[a-z0-9]+$/i.test(filename)) {
     return null;
@@ -137,6 +131,20 @@ const handleImageUpload = (req, res, next) => {
   });
 };
 
+const MAX_INLINE_FIRESTORE_BYTES = 650 * 1024; // ~867KB base64, safely under Firestore 1MB doc limit
+
+const INLINE_SAFE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/avif',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
 function isStorageUnavailableError(error) {
   const code = error?.code;
   const msg = String(error?.message || '').toLowerCase();
@@ -148,34 +156,33 @@ function isStorageUnavailableError(error) {
     msg.includes('not found') ||
     msg.includes('permission') ||
     msg.includes('billing') ||
-    msg.includes('storage') && msg.includes('disabled')
+    (msg.includes('storage') && msg.includes('disabled'))
   );
 }
 
-async function saveProductImageToDiskOrMemory(filename, buffer, contentType) {
-  try {
-    ensureUploadsDir();
-    const safePath = resolveSafeUploadPath(filename);
-    if (!safePath) {
-      throw new Error('Invalid upload filename');
-    }
-    await fs.promises.writeFile(safePath, buffer);
-    return {
-      image: `/api/uploads/${filename}`,
-      imagePath: `local:${filename}`,
-    };
-  } catch (diskError) {
-    logger.warn(`⚠️ Local disk upload failed (${diskError.message}) — falling back to in-memory store`);
-    inMemoryUploads.set(filename, {
-      buffer,
-      contentType,
-      createdAt: Date.now(),
-    });
-    return {
-      image: `/api/uploads/${filename}`,
-      imagePath: `memory:${filename}`,
-    };
+function saveProductImageInline(buffer, contentType) {
+  const normalizedMime = contentType === 'image/jpg' ? 'image/jpeg' : contentType;
+  if (!INLINE_SAFE_MIME_TYPES.has(normalizedMime)) {
+    const err = new Error(
+      'Firebase Storage belum aktif. Untuk menyimpan langsung di Firestore, gunakan format JPG, PNG, WEBP, GIF, BMP, atau AVIF.'
+    );
+    err.statusCode = 400;
+    throw err;
   }
+
+  if (buffer.length > MAX_INLINE_FIRESTORE_BYTES) {
+    const err = new Error(
+      'Firebase Storage belum aktif (paket Spark). Ukuran foto melebihi batas 650KB untuk disimpan di Firestore.'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const base64 = buffer.toString('base64');
+  return {
+    image: `data:${normalizedMime};base64,${base64}`,
+    imagePath: 'firestore-inline',
+  };
 }
 
 async function saveProductImage(file) {
@@ -222,8 +229,8 @@ async function saveProductImage(file) {
     }
 
     if (lastStorageError && isStorageUnavailableError(lastStorageError)) {
-      logger.warn('⚠️ Firebase Storage unavailable — saving uploaded image locally under /api/uploads/');
-      return saveProductImageToDiskOrMemory(filename, file.buffer, contentType);
+      logger.warn('⚠️ Firebase Storage unavailable — storing compressed image directly in Firestore');
+      return saveProductImageInline(file.buffer, contentType);
     }
 
     if (lastStorageError) {
@@ -235,11 +242,12 @@ async function saveProductImage(file) {
     }
   }
 
-  return saveProductImageToDiskOrMemory(filename, file.buffer, contentType);
+  // No Firebase Storage configured (e.g. local in-memory mode): persist inline data URL
+  return saveProductImageInline(file.buffer, contentType);
 }
 
 async function deleteProductImage(imagePath) {
-  if (!imagePath || typeof imagePath !== 'string') return;
+  if (!imagePath || typeof imagePath !== 'string' || imagePath === 'firestore-inline') return;
 
   if (imagePath.startsWith('memory:')) {
     const filename = imagePath.slice('memory:'.length);

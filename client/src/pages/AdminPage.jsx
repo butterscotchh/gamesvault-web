@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { Plus, Trash2, Edit, X, History, RefreshCw, GripVertical, Upload, Image as ImageIcon } from 'lucide-react';
 import api from '../api/axios';
 import toast from 'react-hot-toast';
-import { isSafeExternalUrl, isSafeImageSrc } from '../utils/url';
+import { isSafeExternalUrl, isSafeImageSrc, resolveImageUrl } from '../utils/url';
 
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10MB
 
@@ -30,14 +30,117 @@ const isValidImageFile = (file) => {
   return ACCEPTED_IMAGE_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
 };
 
-const ProductThumbnail = ({ src, alt, className = 'w-10 h-10' }) => {
+const MAX_INLINE_IMAGE_BYTES = 550 * 1024; // Keep compressed uploads safely under Firestore's 1MB doc limit
+const INLINE_PASSTHROUGH_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/avif',
+]);
+
+const canvasToBlob = (canvas, type, quality) =>
+  new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+
+const loadDrawableImage = async (file) => {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => bitmap.close?.(),
+      };
+    } catch {
+      // Fall back to HTMLImageElement
+    }
+  }
+
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      resolve({
+        source: img,
+        width: img.naturalWidth || img.width,
+        height: img.naturalHeight || img.height,
+        cleanup: () => URL.revokeObjectURL(url),
+      });
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(url);
+      reject(err);
+    };
+    img.src = url;
+  });
+};
+
+const compressImageForUpload = async (file) => {
+  if (!file) return file;
+  const mime = (file.type || '').toLowerCase();
+
+  // Keep already-compact raster photos (including animated GIFs) intact
+  if (mime === 'image/gif' && file.size <= 600 * 1024) return file;
+  if (INLINE_PASSTHROUGH_TYPES.has(mime) && file.size <= 450 * 1024) return file;
+
+  let drawable = null;
+  try {
+    drawable = await loadDrawableImage(file);
+    const baseName = (file.name || 'product').replace(/\.[^/.]+$/, '');
+    const maxDimensions = [1200, 960, 760];
+    const qualities = [0.84, 0.72, 0.6, 0.48, 0.36];
+    const outputTypes = ['image/webp', 'image/jpeg'];
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+
+    for (const outType of outputTypes) {
+      for (const maxDim of maxDimensions) {
+        const scale = Math.min(1, maxDim / Math.max(drawable.width, drawable.height));
+        const targetW = Math.max(1, Math.round(drawable.width * scale));
+        const targetH = Math.max(1, Math.round(drawable.height * scale));
+        canvas.width = targetW;
+        canvas.height = targetH;
+
+        ctx.clearRect(0, 0, targetW, targetH);
+        if (outType === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetW, targetH);
+        }
+        ctx.drawImage(drawable.source, 0, 0, targetW, targetH);
+
+        for (const quality of qualities) {
+          const blob = await canvasToBlob(canvas, outType, quality);
+          if (!blob || blob.type !== outType) break;
+          if (blob.size <= MAX_INLINE_IMAGE_BYTES) {
+            const ext = outType === 'image/webp' ? '.webp' : '.jpg';
+            return new File([blob], `${baseName}${ext}`, { type: outType });
+          }
+        }
+      }
+    }
+
+    return file;
+  } catch {
+    return file;
+  } finally {
+    drawable?.cleanup?.();
+  }
+};
+
+const ProductThumbnail = ({ src, alt, className = 'w-10 h-10', onLoadError }) => {
   const [failed, setFailed] = useState(false);
+  const resolvedSrc = resolveImageUrl(src);
 
   useEffect(() => {
     setFailed(false);
-  }, [src]);
+  }, [resolvedSrc]);
 
-  if (!src || !isSafeImageSrc(src) || failed) {
+  if (!resolvedSrc || !isSafeImageSrc(resolvedSrc) || failed) {
     return (
       <div
         className={`${className} flex items-center justify-center rounded border shrink-0`}
@@ -51,10 +154,13 @@ const ProductThumbnail = ({ src, alt, className = 'w-10 h-10' }) => {
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       className={`${className} object-cover rounded shrink-0`}
-      onError={() => setFailed(true)}
+      onError={() => {
+        setFailed(true);
+        if (onLoadError) onLoadError();
+      }}
     />
   );
 };
@@ -86,6 +192,7 @@ const AdminPage = () => {
   });
   const [imageFile, setImageFile] = useState(null);
   const [imagePreview, setImagePreview] = useState('');
+  const [previewBroken, setPreviewBroken] = useState(false);
   const [existingImage, setExistingImage] = useState('');
   const [removeImage, setRemoveImage] = useState(false);
 
@@ -218,6 +325,7 @@ const AdminPage = () => {
     objectUrlRef.current = previewUrl;
     setImageFile(file);
     setImagePreview(previewUrl);
+    setPreviewBroken(false);
     setRemoveImage(false);
   };
 
@@ -225,6 +333,7 @@ const AdminPage = () => {
     revokeObjectPreview();
     setImageFile(null);
     setImagePreview('');
+    setPreviewBroken(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -238,6 +347,7 @@ const AdminPage = () => {
     setFormData({ name: '', shopeeLink: '', tokopediaLink: '' });
     setImageFile(null);
     setImagePreview('');
+    setPreviewBroken(false);
     setExistingImage('');
     setRemoveImage(false);
     if (fileInputRef.current) {
@@ -262,6 +372,7 @@ const AdminPage = () => {
     setImageFile(null);
     setExistingImage(product.image || '');
     setImagePreview(product.image || '');
+    setPreviewBroken(false);
     setRemoveImage(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -297,19 +408,20 @@ const AdminPage = () => {
       return;
     }
 
-    const payload = new FormData();
-    payload.append('name', cleanName);
-    payload.append('shopeeLink', cleanShopee);
-    payload.append('tokopediaLink', cleanTokopedia);
-
-    if (imageFile) {
-      payload.append('image', imageFile);
-    } else if (editingId && removeImage) {
-      payload.append('removeImage', 'true');
-    }
-
     setSaving(true);
     try {
+      const payload = new FormData();
+      payload.append('name', cleanName);
+      payload.append('shopeeLink', cleanShopee);
+      payload.append('tokopediaLink', cleanTokopedia);
+
+      if (imageFile) {
+        const preparedFile = await compressImageForUpload(imageFile);
+        payload.append('image', preparedFile);
+      } else if (editingId && removeImage) {
+        payload.append('removeImage', 'true');
+      }
+
       if (editingId) {
         const response = await api.put(`/products/${editingId}`, payload);
         setProducts(products.map((p) => (p.id === editingId ? response.data : p)));
@@ -541,6 +653,7 @@ const AdminPage = () => {
                       src={imagePreview}
                       alt={formData.name || 'Preview'}
                       className="w-10 h-10"
+                      onLoadError={() => setPreviewBroken(true)}
                     />
                     <div className="flex-1 min-w-0">
                       {imageFile ? (
@@ -549,7 +662,9 @@ const AdminPage = () => {
                           <div className="text-[10px]" style={{ color: '#8a7a6a' }}>{formatFileSize(imageFile.size)}</div>
                         </>
                       ) : imagePreview ? (
-                        <div className="text-xs" style={{ color: '#6a5a4a' }}>Foto saat ini terpasang</div>
+                        <div className="text-xs" style={{ color: previewBroken ? '#cc0000' : '#6a5a4a' }}>
+                          {previewBroken ? 'Foto tidak dapat dimuat — upload ulang' : 'Foto saat ini terpasang'}
+                        </div>
                       ) : (
                         <div className="text-xs" style={{ color: '#8a7a6a' }}>Semua format foto (maks. 10MB)</div>
                       )}
