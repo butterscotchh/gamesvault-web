@@ -9,7 +9,7 @@ const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 const { body, validationResult } = require('express-validator');
 require('dotenv').config();
-const { db, bucket, firebaseConnected } = require('./firebase');
+const { admin, db, bucket, storageBucketCandidates, firebaseConnected } = require('./firebase');
 const logger = require('./logger');
 
 const app = express();
@@ -59,7 +59,25 @@ const EXTENSION_MIME_MAP = {
   '.svgz': 'image/svg+xml',
 };
 
+const UPLOADS_DIR = path.resolve(__dirname, '../uploads');
 const inMemoryUploads = new Map();
+
+function ensureUploadsDir() {
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+}
+
+function resolveSafeUploadPath(filename) {
+  if (!/^[a-f0-9-]+\.[a-z0-9]+$/i.test(filename)) {
+    return null;
+  }
+  const resolved = path.resolve(UPLOADS_DIR, filename);
+  if (!resolved.startsWith(UPLOADS_DIR + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
 
 function getSafeImageExtension(file) {
   const rawExt = path.extname(file.originalname || '').toLowerCase();
@@ -119,6 +137,47 @@ const handleImageUpload = (req, res, next) => {
   });
 };
 
+function isStorageUnavailableError(error) {
+  const code = error?.code;
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    code === 404 ||
+    code === 403 ||
+    code === 412 ||
+    msg.includes('bucket does not exist') ||
+    msg.includes('not found') ||
+    msg.includes('permission') ||
+    msg.includes('billing') ||
+    msg.includes('storage') && msg.includes('disabled')
+  );
+}
+
+async function saveProductImageToDiskOrMemory(filename, buffer, contentType) {
+  try {
+    ensureUploadsDir();
+    const safePath = resolveSafeUploadPath(filename);
+    if (!safePath) {
+      throw new Error('Invalid upload filename');
+    }
+    await fs.promises.writeFile(safePath, buffer);
+    return {
+      image: `/api/uploads/${filename}`,
+      imagePath: `local:${filename}`,
+    };
+  } catch (diskError) {
+    logger.warn(`⚠️ Local disk upload failed (${diskError.message}) — falling back to in-memory store`);
+    inMemoryUploads.set(filename, {
+      buffer,
+      contentType,
+      createdAt: Date.now(),
+    });
+    return {
+      image: `/api/uploads/${filename}`,
+      imagePath: `memory:${filename}`,
+    };
+  }
+}
+
 async function saveProductImage(file) {
   const ext = getSafeImageExtension(file);
   const contentType = resolveImageMimeType(file, ext);
@@ -131,36 +190,52 @@ async function saveProductImage(file) {
 
   const filename = `${crypto.randomUUID()}${ext}`;
 
-  if (firebaseConnected && bucket) {
+  if (firebaseConnected && admin?.apps?.length && Array.isArray(storageBucketCandidates) && storageBucketCandidates.length > 0) {
     const objectPath = `products/${filename}`;
     const downloadToken = crypto.randomUUID();
-    const fileRef = bucket.file(objectPath);
+    let lastStorageError = null;
 
-    await fileRef.save(file.buffer, {
-      resumable: false,
-      metadata: {
-        contentType,
-        cacheControl: 'public, max-age=31536000',
-        metadata: {
-          firebaseStorageDownloadTokens: downloadToken,
-        },
-      },
-    });
+    for (const candidateName of storageBucketCandidates) {
+      try {
+        const candidateBucket = admin.storage().bucket(candidateName);
+        const fileRef = candidateBucket.file(objectPath);
 
-    const image = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(objectPath)}?alt=media&token=${downloadToken}`;
-    return { image, imagePath: objectPath };
+        await fileRef.save(file.buffer, {
+          resumable: false,
+          metadata: {
+            contentType,
+            cacheControl: 'public, max-age=31536000',
+            metadata: {
+              firebaseStorageDownloadTokens: downloadToken,
+            },
+          },
+        });
+
+        const image = `https://firebasestorage.googleapis.com/v0/b/${candidateBucket.name}/o/${encodeURIComponent(objectPath)}?alt=media&token=${downloadToken}`;
+        return { image, imagePath: `storage:${candidateBucket.name}:${objectPath}` };
+      } catch (error) {
+        lastStorageError = error;
+        logger.warn(
+          `⚠️ Firebase Storage upload failed on bucket "${candidateName}" (code: ${error?.code || 'unknown'}): ${error?.message || error}`
+        );
+      }
+    }
+
+    if (lastStorageError && isStorageUnavailableError(lastStorageError)) {
+      logger.warn('⚠️ Firebase Storage unavailable — saving uploaded image locally under /api/uploads/');
+      return saveProductImageToDiskOrMemory(filename, file.buffer, contentType);
+    }
+
+    if (lastStorageError) {
+      const storageErr = new Error(
+        `Gagal upload ke Firebase Storage (${lastStorageError.code || 'ERROR'}): ${lastStorageError.message || 'unknown error'}`
+      );
+      storageErr.statusCode = 502;
+      throw storageErr;
+    }
   }
 
-  inMemoryUploads.set(filename, {
-    buffer: file.buffer,
-    contentType,
-    createdAt: Date.now(),
-  });
-
-  return {
-    image: `/api/uploads/${filename}`,
-    imagePath: `memory:${filename}`,
-  };
+  return saveProductImageToDiskOrMemory(filename, file.buffer, contentType);
 }
 
 async function deleteProductImage(imagePath) {
@@ -169,6 +244,37 @@ async function deleteProductImage(imagePath) {
   if (imagePath.startsWith('memory:')) {
     const filename = imagePath.slice('memory:'.length);
     inMemoryUploads.delete(filename);
+    return;
+  }
+
+  if (imagePath.startsWith('local:')) {
+    const filename = imagePath.slice('local:'.length);
+    const safePath = resolveSafeUploadPath(filename);
+    if (!safePath) return;
+    try {
+      await fs.promises.unlink(safePath);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        logger.warn(`⚠️ Failed to delete local image (${filename}): ${error.message}`);
+      }
+    }
+    return;
+  }
+
+  if (imagePath.startsWith('storage:') && firebaseConnected && admin?.apps?.length) {
+    const firstColon = imagePath.indexOf(':');
+    const secondColon = imagePath.indexOf(':', firstColon + 1);
+    if (secondColon > firstColon) {
+      const bucketName = imagePath.slice(firstColon + 1, secondColon);
+      const objectPath = imagePath.slice(secondColon + 1);
+      if (bucketName && objectPath.startsWith('products/')) {
+        try {
+          await admin.storage().bucket(bucketName).file(objectPath).delete({ ignoreNotFound: true });
+        } catch (error) {
+          logger.warn(`⚠️ Failed to delete old storage object (${objectPath}): ${error.message}`);
+        }
+      }
+    }
     return;
   }
 
@@ -283,23 +389,34 @@ const verifyToken = (req, res, next) => {
   }
 };
 
-// ============ IN-MEMORY UPLOAD SERVING ============
+// ============ UPLOAD SERVING (LOCAL DISK / IN-MEMORY) ============
 app.get('/api/uploads/:filename', (req, res) => {
   const filename = req.params.filename;
-  if (!/^[a-f0-9-]+\.[a-z0-9]+$/i.test(filename)) {
+  const safePath = resolveSafeUploadPath(filename);
+  if (!safePath) {
     return res.status(404).json({ error: 'File not found' });
   }
 
   const entry = inMemoryUploads.get(filename);
-  if (!entry) {
-    return res.status(404).json({ error: 'File not found' });
+  if (entry) {
+    res.setHeader('Content-Type', entry.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    return res.send(entry.buffer);
   }
 
-  res.setHeader('Content-Type', entry.contentType);
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-  res.setHeader('Cache-Control', 'public, max-age=31536000');
-  return res.send(entry.buffer);
+  if (fs.existsSync(safePath)) {
+    const ext = path.extname(filename).toLowerCase();
+    const contentType = EXTENSION_MIME_MAP[ext] || 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    return res.sendFile(safePath);
+  }
+
+  return res.status(404).json({ error: 'File not found' });
 });
 
 // ============ AUTH ENDPOINTS ============
@@ -529,9 +646,9 @@ app.post('/api/products', verifyToken, handleImageUpload, productValidators, asy
       ...productData,
     });
   } catch (error) {
-    logger.error('Error adding product:', error);
+    logger.error(`Error adding product (${error?.code || 'unknown'}): ${error?.message || error}`);
     res.status(error.statusCode || 500).json({
-      error: error.statusCode ? error.message : 'Internal server error',
+      error: error.statusCode ? error.message : 'Gagal menambahkan produk!',
     });
   }
 });
@@ -654,9 +771,9 @@ app.put('/api/products/:id', verifyToken, handleImageUpload, productValidators, 
       ...updateData,
     });
   } catch (error) {
-    logger.error('Error updating product:', error);
+    logger.error(`Error updating product (${error?.code || 'unknown'}): ${error?.message || error}`);
     res.status(error.statusCode || 500).json({
-      error: error.statusCode ? error.message : 'Internal server error',
+      error: error.statusCode ? error.message : 'Gagal memperbarui produk!',
     });
   }
 });

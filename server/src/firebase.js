@@ -177,27 +177,51 @@ try {
 let db;
 let bucket = null;
 let firebaseConnected = false;
+let storageBucketCandidates = [];
 
 if (serviceAccount) {
   try {
+    const projectId =
+      process.env.FIREBASE_PROJECT_ID ||
+      serviceAccount.projectId ||
+      serviceAccount.project_id ||
+      '';
+    const rawBucket = (process.env.FIREBASE_STORAGE_BUCKET || '').trim();
+    const normalizedBucket = rawBucket.replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+
+    const candidates = [];
+    if (normalizedBucket) candidates.push(normalizedBucket);
+    if (projectId) {
+      candidates.push(`${projectId}.firebasestorage.app`);
+      candidates.push(`${projectId}.appspot.com`);
+    }
+    storageBucketCandidates = [...new Set(candidates)];
+    const defaultBucket = storageBucketCandidates[0] || undefined;
+
     if (!admin.apps.length) {
-      admin.initializeApp({
+      const appConfig = {
         credential: admin.credential.cert(serviceAccount),
-        storageBucket: process.env.FIREBASE_STORAGE_BUCKET || 'gamesvault-web.firebasestorage.app',
-      });
+      };
+      if (defaultBucket) {
+        appConfig.storageBucket = defaultBucket;
+      }
+      admin.initializeApp(appConfig);
       console.log('🔥 Firebase Admin initialized successfully!');
     } else {
       console.log('🔥 Firebase Admin already initialized');
     }
+
     db = admin.firestore();
-    bucket = admin.storage().bucket();
+    bucket = defaultBucket ? admin.storage().bucket(defaultBucket) : null;
     firebaseConnected = true;
   } catch (error) {
     console.warn('⚠️ Failed to initialize Firebase Admin — falling back to in-memory store:', error.message);
     db = createInMemoryFirestore();
+    bucket = null;
+    storageBucketCandidates = [];
   }
 } else {
   db = createInMemoryFirestore();
 }
 
-module.exports = { admin, db, bucket, firebaseConnected };
+module.exports = { admin, db, bucket, storageBucketCandidates, firebaseConnected };
