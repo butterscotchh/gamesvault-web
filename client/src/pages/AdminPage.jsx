@@ -1,32 +1,106 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
 import { useAuth } from '../context/AuthContext';
-import { Plus, Trash2, Edit, X, Save, Home, History, RefreshCw, GripVertical } from 'lucide-react';
+import { Plus, Trash2, Edit, X, History, RefreshCw, GripVertical, Upload, Image as ImageIcon } from 'lucide-react';
 import api from '../api/axios';
 import toast from 'react-hot-toast';
+import { isSafeExternalUrl, isSafeImageSrc } from '../utils/url';
+
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10MB
+
+const ACCEPTED_IMAGE_EXTENSIONS = [
+  '.jpg', '.jpeg', '.jpe', '.jfif', '.pjpeg', '.pjp',
+  '.png', '.apng', '.gif', '.webp', '.bmp', '.dib',
+  '.tif', '.tiff', '.avif', '.heic', '.heif', '.ico',
+  '.cur', '.svg', '.svgz',
+];
+
+const formatFileSize = (bytes) => {
+  if (!bytes) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+const isValidImageFile = (file) => {
+  if (!file) return false;
+  if (file.type && file.type.toLowerCase().startsWith('image/')) return true;
+  const lowerName = (file.name || '').toLowerCase();
+  return ACCEPTED_IMAGE_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+};
+
+const ProductThumbnail = ({ src, alt, className = 'w-10 h-10' }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || !isSafeImageSrc(src) || failed) {
+    return (
+      <div
+        className={`${className} flex items-center justify-center rounded border shrink-0`}
+        style={{ background: '#f5f0eb', borderColor: '#d5c8b8', color: '#8a7a6a' }}
+        aria-label="No image"
+      >
+        <ImageIcon className="w-4 h-4" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      className={`${className} object-cover rounded shrink-0`}
+      onError={() => setFailed(true)}
+    />
+  );
+};
 
 const AdminPage = () => {
   const { logout } = useAuth();
   const navigate = useNavigate();
+  const fileInputRef = useRef(null);
+  const objectUrlRef = useRef(null);
+
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [saving, setSaving] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
-  
+
   // ─── LOGIN LOGS STATE ───
   const [logs, setLogs] = useState([]);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsFilter, setLogsFilter] = useState('all');
   const [showLogs, setShowLogs] = useState(false);
 
+  // ─── FORM STATE (FILE UPLOAD ONLY) ───
   const [formData, setFormData] = useState({
     name: '',
-    image: '',
     shopeeLink: '',
-    tokopediaLink: ''
+    tokopediaLink: '',
   });
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreview, setImagePreview] = useState('');
+  const [existingImage, setExistingImage] = useState('');
+  const [removeImage, setRemoveImage] = useState(false);
+
+  const revokeObjectPreview = () => {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      revokeObjectPreview();
+    };
+  }, []);
 
   useEffect(() => {
     const loadProducts = async () => {
@@ -54,7 +128,7 @@ const AdminPage = () => {
 
     const reorderedWithOrder = items.map((item, index) => ({
       ...item,
-      order: index + 1
+      order: index + 1,
     }));
 
     setProducts(reorderedWithOrder);
@@ -63,17 +137,20 @@ const AdminPage = () => {
     try {
       const orders = reorderedWithOrder.map((item, index) => ({
         id: item.id,
-        order: index + 1
+        order: index + 1,
       }));
 
       await api.put('/products/order/bulk', { orders });
-
     } catch (error) {
       console.error('Error saving order:', error);
       toast.error('Gagal simpan urutan!');
 
-      const response = await api.get('/products');
-      setProducts(response.data);
+      try {
+        const response = await api.get('/products');
+        setProducts(response.data);
+      } catch {
+        // Keep current UI list if reload also fails
+      }
     } finally {
       setSavingOrder(false);
     }
@@ -83,7 +160,7 @@ const AdminPage = () => {
   const loadLogs = async (filter = 'all') => {
     setLogsLoading(true);
     try {
-      const response = await api.get(`/admin/login-logs?filter=${filter}&limit=50`);
+      const response = await api.get(`/admin/login-logs?filter=${encodeURIComponent(filter)}&limit=50`);
       setLogs(response.data);
     } catch (error) {
       console.error('Error loading logs:', error);
@@ -120,8 +197,52 @@ const AdminPage = () => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!isValidImageFile(file)) {
+      toast.error('Format file harus berupa foto/gambar!');
+      e.target.value = '';
+      return;
+    }
+
+    if (file.size > MAX_IMAGE_SIZE) {
+      toast.error('Ukuran foto maksimal 10MB!');
+      e.target.value = '';
+      return;
+    }
+
+    revokeObjectPreview();
+    const previewUrl = URL.createObjectURL(file);
+    objectUrlRef.current = previewUrl;
+    setImageFile(file);
+    setImagePreview(previewUrl);
+    setRemoveImage(false);
+  };
+
+  const handleClearImage = () => {
+    revokeObjectPreview();
+    setImageFile(null);
+    setImagePreview('');
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    if (existingImage) {
+      setRemoveImage(true);
+    }
+  };
+
   const resetForm = () => {
-    setFormData({ name: '', image: '', shopeeLink: '', tokopediaLink: '' });
+    revokeObjectPreview();
+    setFormData({ name: '', shopeeLink: '', tokopediaLink: '' });
+    setImageFile(null);
+    setImagePreview('');
+    setExistingImage('');
+    setRemoveImage(false);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
     setEditingId(null);
     setShowForm(false);
   };
@@ -132,57 +253,80 @@ const AdminPage = () => {
   };
 
   const handleEdit = (product) => {
+    revokeObjectPreview();
     setFormData({
       name: product.name,
-      image: product.image || '',
       shopeeLink: product.shopeeLink || '',
-      tokopediaLink: product.tokopediaLink || ''
+      tokopediaLink: product.tokopediaLink || '',
     });
+    setImageFile(null);
+    setExistingImage(product.image || '');
+    setImagePreview(product.image || '');
+    setRemoveImage(false);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
     setEditingId(product.id);
     setShowForm(true);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    
-    if (!formData.name.trim()) {
+
+    const cleanName = formData.name.trim();
+    const cleanShopee = formData.shopeeLink.trim();
+    const cleanTokopedia = formData.tokopediaLink.trim();
+
+    if (!cleanName) {
       toast.error('Nama produk wajib diisi!');
       return;
     }
-    
-    if (!formData.shopeeLink.trim() && !formData.tokopediaLink.trim()) {
+
+    if (!cleanShopee && !cleanTokopedia) {
       toast.error('Minimal satu link (Shopee/Tokopedia) harus diisi!');
       return;
     }
 
+    if (cleanShopee && !isSafeExternalUrl(cleanShopee)) {
+      toast.error('Link Shopee harus diawali http:// atau https://');
+      return;
+    }
+
+    if (cleanTokopedia && !isSafeExternalUrl(cleanTokopedia)) {
+      toast.error('Link Tokopedia harus diawali http:// atau https://');
+      return;
+    }
+
+    const payload = new FormData();
+    payload.append('name', cleanName);
+    payload.append('shopeeLink', cleanShopee);
+    payload.append('tokopediaLink', cleanTokopedia);
+
+    if (imageFile) {
+      payload.append('image', imageFile);
+    } else if (editingId && removeImage) {
+      payload.append('removeImage', 'true');
+    }
+
+    setSaving(true);
     try {
       if (editingId) {
-        const response = await api.put(`/products/${editingId}`, {
-          name: formData.name.trim(),
-          image: formData.image.trim(),
-          shopeeLink: formData.shopeeLink.trim(),
-          tokopediaLink: formData.tokopediaLink.trim()
-        });
-        setProducts(products.map(p => p.id === editingId ? response.data : p));
+        const response = await api.put(`/products/${editingId}`, payload);
+        setProducts(products.map((p) => (p.id === editingId ? response.data : p)));
         toast.success('Produk berhasil diupdate!');
       } else {
-        const response = await api.post('/products', {
-          name: formData.name.trim(),
-          image: formData.image.trim(),
-          shopeeLink: formData.shopeeLink.trim(),
-          tokopediaLink: formData.tokopediaLink.trim()
-        });
-        
+        await api.post('/products', payload);
         const reloadResponse = await api.get('/products');
         setProducts(reloadResponse.data);
         toast.success('Produk berhasil ditambahkan!');
       }
+      resetForm();
     } catch (error) {
       console.error('Error saving product:', error);
       toast.error(error.response?.data?.error || 'Gagal menyimpan produk!');
+    } finally {
+      setSaving(false);
     }
-
-    resetForm();
   };
 
   const handleDelete = async (id) => {
@@ -195,27 +339,26 @@ const AdminPage = () => {
       toast.success('Produk berhasil dihapus!');
     } catch (error) {
       console.error('Error deleting product:', error);
-      toast.error('Gagal menghapus produk!');
+      toast.error(error.response?.data?.error || 'Gagal menghapus produk!');
     }
   };
 
   const handleToggleSold = async (id) => {
-    const product = products.find(p => p.id === id);
+    const product = products.find((p) => p.id === id);
     if (!product) return;
 
     try {
       const response = await api.put(`/products/${id}`, {
         name: product.name,
-        image: product.image || '',
         shopeeLink: product.shopeeLink || '',
         tokopediaLink: product.tokopediaLink || '',
-        isSold: !product.isSold
+        isSold: !product.isSold,
       });
-      setProducts(products.map(p => p.id === id ? { ...p, isSold: response.data.isSold } : p));
+      setProducts(products.map((p) => (p.id === id ? { ...p, isSold: response.data.isSold } : p)));
       toast.success(`Produk ${response.data.isSold ? 'ditandai SOLD' : 'dibuka kembali'}`);
     } catch (error) {
       console.error('Error toggling sold status:', error);
-      toast.error('Gagal mengubah status!');
+      toast.error(error.response?.data?.error || 'Gagal mengubah status!');
     }
   };
 
@@ -366,25 +509,110 @@ const AdminPage = () => {
                   <label className="block text-xs font-medium mb-1" style={{ color: '#4a3a2a' }}>
                     Nama Produk <span style={{ color: '#cc0000' }}>*</span>
                   </label>
-                  <input type="text" name="name" value={formData.name} onChange={handleInputChange} placeholder="Contoh: PSP 3000" className="w-full px-3 py-1.5 border text-sm focus:outline-none focus:ring-1" style={{ borderColor: '#d5c8b8', background: '#faf8f6', color: '#2c2c2c' }} required />
+                  <input
+                    type="text"
+                    name="name"
+                    value={formData.name}
+                    onChange={handleInputChange}
+                    placeholder="Contoh: PSP 3000"
+                    className="w-full px-3 py-1.5 border text-sm focus:outline-none focus:ring-1"
+                    style={{ borderColor: '#d5c8b8', background: '#faf8f6', color: '#2c2c2c' }}
+                    required
+                    disabled={saving}
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium mb-1" style={{ color: '#4a3a2a' }}>URL Gambar</label>
-                  <input type="text" name="image" value={formData.image} onChange={handleInputChange} placeholder="https://example.com/image.jpg" className="w-full px-3 py-1.5 border text-sm focus:outline-none focus:ring-1" style={{ borderColor: '#d5c8b8', background: '#faf8f6', color: '#2c2c2c' }} />
+                  <label className="block text-xs font-medium mb-1" style={{ color: '#4a3a2a' }}>
+                    Upload Foto Produk
+                  </label>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleFileChange}
+                    className="hidden"
+                    disabled={saving}
+                  />
+                  <div
+                    className="flex items-center gap-3 px-3 py-1.5 border"
+                    style={{ borderColor: '#d5c8b8', background: '#faf8f6' }}
+                  >
+                    <ProductThumbnail
+                      src={imagePreview}
+                      alt={formData.name || 'Preview'}
+                      className="w-10 h-10"
+                    />
+                    <div className="flex-1 min-w-0">
+                      {imageFile ? (
+                        <>
+                          <div className="text-xs truncate" style={{ color: '#2c2c2c' }}>{imageFile.name}</div>
+                          <div className="text-[10px]" style={{ color: '#8a7a6a' }}>{formatFileSize(imageFile.size)}</div>
+                        </>
+                      ) : imagePreview ? (
+                        <div className="text-xs" style={{ color: '#6a5a4a' }}>Foto saat ini terpasang</div>
+                      ) : (
+                        <div className="text-xs" style={{ color: '#8a7a6a' }}>Semua format foto (maks. 10MB)</div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={saving}
+                        className="flex items-center gap-1 px-2 py-1 border text-[11px]"
+                        style={{ borderColor: '#2c2c2c', color: '#2c2c2c', background: '#ffffff' }}
+                      >
+                        <Upload className="w-3 h-3" />
+                        {imagePreview ? 'Ganti' : 'Pilih'}
+                      </button>
+                      {imagePreview && (
+                        <button
+                          type="button"
+                          onClick={handleClearImage}
+                          disabled={saving}
+                          className="p-1 border"
+                          style={{ borderColor: '#d5c8b8', color: '#cc0000', background: '#ffffff' }}
+                          title="Hapus foto"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1" style={{ color: '#4a3a2a' }}>Link Shopee</label>
-                  <input type="text" name="shopeeLink" value={formData.shopeeLink} onChange={handleInputChange} placeholder="https://shopee.co.id/..." className="w-full px-3 py-1.5 border text-sm focus:outline-none focus:ring-1" style={{ borderColor: '#d5c8b8', background: '#faf8f6', color: '#2c2c2c' }} />
+                  <input
+                    type="text"
+                    name="shopeeLink"
+                    value={formData.shopeeLink}
+                    onChange={handleInputChange}
+                    placeholder="https://shopee.co.id/..."
+                    className="w-full px-3 py-1.5 border text-sm focus:outline-none focus:ring-1"
+                    style={{ borderColor: '#d5c8b8', background: '#faf8f6', color: '#2c2c2c' }}
+                    disabled={saving}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1" style={{ color: '#4a3a2a' }}>Link Tokopedia</label>
-                  <input type="text" name="tokopediaLink" value={formData.tokopediaLink} onChange={handleInputChange} placeholder="https://tokopedia.com/..." className="w-full px-3 py-1.5 border text-sm focus:outline-none focus:ring-1" style={{ borderColor: '#d5c8b8', background: '#faf8f6', color: '#2c2c2c' }} />
+                  <input
+                    type="text"
+                    name="tokopediaLink"
+                    value={formData.tokopediaLink}
+                    onChange={handleInputChange}
+                    placeholder="https://tokopedia.com/..."
+                    className="w-full px-3 py-1.5 border text-sm focus:outline-none focus:ring-1"
+                    style={{ borderColor: '#d5c8b8', background: '#faf8f6', color: '#2c2c2c' }}
+                    disabled={saving}
+                  />
                 </div>
               </div>
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={resetForm} className="px-3 py-1.5 border text-xs" style={{ borderColor: '#d5c8b8', color: '#4a3a2a' }}>Batal</button>
-                <button type="submit" className="px-3 py-1.5 text-xs" style={{ background: '#2c2c2c', color: '#f5f0eb' }}>
-                  {isEditing ? 'Update Produk' : 'Simpan Produk'}
+                <button type="button" onClick={resetForm} disabled={saving} className="px-3 py-1.5 border text-xs" style={{ borderColor: '#d5c8b8', color: '#4a3a2a' }}>
+                  Batal
+                </button>
+                <button type="submit" disabled={saving} className="px-3 py-1.5 text-xs disabled:opacity-50" style={{ background: '#2c2c2c', color: '#f5f0eb' }}>
+                  {saving ? 'Menyimpan...' : isEditing ? 'Update Produk' : 'Simpan Produk'}
                 </button>
               </div>
             </form>
@@ -441,14 +669,22 @@ const AdminPage = () => {
                             </div>
                             <div className="w-8 text-xs" style={{ color: '#6a5a4a' }}>{index + 1}</div>
                             <div className="w-12">
-                              <img src={product.image} alt={product.name} className="w-10 h-10 object-cover rounded" onError={(e) => { e.target.src = 'https://placehold.co/300x200/9e6b54/ffffff?text=No+Image'; }} />
+                              <ProductThumbnail src={product.image} alt={product.name} className="w-10 h-10" />
                             </div>
                             <div className="flex-1 text-xs font-medium truncate" style={{ color: '#2c2c2c' }}>{product.name}</div>
                             <div className="w-16 text-xs">
-                              {product.shopeeLink ? <a href={product.shopeeLink} target="_blank" rel="noopener" style={{ color: '#cc0000' }}>Link</a> : <span style={{ color: '#8a7a6a' }}>-</span>}
+                              {isSafeExternalUrl(product.shopeeLink) ? (
+                                <a href={product.shopeeLink} target="_blank" rel="noopener noreferrer" style={{ color: '#cc0000' }}>Link</a>
+                              ) : (
+                                <span style={{ color: '#8a7a6a' }}>-</span>
+                              )}
                             </div>
                             <div className="w-20 text-xs">
-                              {product.tokopediaLink ? <a href={product.tokopediaLink} target="_blank" rel="noopener" style={{ color: '#cc0000' }}>Link</a> : <span style={{ color: '#8a7a6a' }}>-</span>}
+                              {isSafeExternalUrl(product.tokopediaLink) ? (
+                                <a href={product.tokopediaLink} target="_blank" rel="noopener noreferrer" style={{ color: '#cc0000' }}>Link</a>
+                              ) : (
+                                <span style={{ color: '#8a7a6a' }}>-</span>
+                              )}
                             </div>
                             <div className="w-20">
                               <button onClick={() => handleToggleSold(product.id)} className="px-2 py-0.5 text-[10px] border whitespace-nowrap" style={{ borderColor: product.isSold ? '#2c2c2c' : '#d5c8b8', background: product.isSold ? '#2c2c2c' : 'transparent', color: product.isSold ? '#f5f0eb' : '#4a3a2a' }}>
@@ -471,13 +707,19 @@ const AdminPage = () => {
                               <GripVertical className="w-5 h-5" />
                             </div>
                             <span className="text-xs shrink-0 pt-2" style={{ color: '#6a5a4a' }}>{index + 1}.</span>
-                            <img src={product.image} alt={product.name} className="w-12 h-12 object-cover rounded shrink-0" onError={(e) => { e.target.src = 'https://placehold.co/300x200/9e6b54/ffffff?text=No+Image'; }} />
+                            <ProductThumbnail src={product.image} alt={product.name} className="w-12 h-12" />
                             <div className="flex-1 min-w-0">
                               <div className="text-xs font-medium truncate" style={{ color: '#2c2c2c' }}>{product.name}</div>
                               <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                                {product.shopeeLink ? <a href={product.shopeeLink} target="_blank" rel="noopener" className="text-[10px]" style={{ color: '#cc0000' }}>Shopee</a> : null}
-                                {product.tokopediaLink ? <a href={product.tokopediaLink} target="_blank" rel="noopener" className="text-[10px]" style={{ color: '#cc0000' }}>Tokped</a> : null}
-                                {!product.shopeeLink && !product.tokopediaLink ? <span className="text-[10px]" style={{ color: '#8a7a6a' }}>-</span> : null}
+                                {isSafeExternalUrl(product.shopeeLink) ? (
+                                  <a href={product.shopeeLink} target="_blank" rel="noopener noreferrer" className="text-[10px]" style={{ color: '#cc0000' }}>Shopee</a>
+                                ) : null}
+                                {isSafeExternalUrl(product.tokopediaLink) ? (
+                                  <a href={product.tokopediaLink} target="_blank" rel="noopener noreferrer" className="text-[10px]" style={{ color: '#cc0000' }}>Tokped</a>
+                                ) : null}
+                                {!isSafeExternalUrl(product.shopeeLink) && !isSafeExternalUrl(product.tokopediaLink) ? (
+                                  <span className="text-[10px]" style={{ color: '#8a7a6a' }}>-</span>
+                                ) : null}
                               </div>
                               <button onClick={() => handleToggleSold(product.id)} className="mt-1.5 px-2 py-0.5 text-[9px] border" style={{ borderColor: product.isSold ? '#2c2c2c' : '#d5c8b8', background: product.isSold ? '#2c2c2c' : 'transparent', color: product.isSold ? '#f5f0eb' : '#4a3a2a' }}>
                                 {product.isSold ? 'SOLD' : 'Active'}

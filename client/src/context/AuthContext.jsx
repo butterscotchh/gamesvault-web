@@ -1,53 +1,65 @@
-import { createContext, useContext, useState, useEffect } from 'react';
-import { jwtDecode } from 'jwt-decode';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import api, { setAuthToken, setUnauthorizedHandler } from '../api/axios';
 
 const AuthContext = createContext();
 
 export const AuthProvider = ({ children }) => {
+  const [token, setToken] = useState(null);
+  const [admin, setAdmin] = useState(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  // ─── CEK TOKEN VALID ───
-  const isTokenValid = (token) => {
-    if (!token) return false;
-    try {
-      const decoded = jwtDecode(token);
-      return decoded.exp * 1000 > Date.now();
-    } catch {
+  const logout = useCallback(() => {
+    setAuthToken(null);
+    setToken(null);
+    setAdmin(null);
+    setIsAuthenticated(false);
+  }, []);
+
+  const login = useCallback((nextToken, adminData = null) => {
+    if (!nextToken || typeof nextToken !== 'string') {
+      logout();
+      return;
+    }
+    setAuthToken(nextToken);
+    setToken(nextToken);
+    setAdmin(adminData);
+    setIsAuthenticated(true);
+  }, [logout]);
+
+  const verifySession = useCallback(async () => {
+    if (!token) {
       return false;
     }
-  };
-
-  // ─── CEK TOKEN SAAT LOAD ───
-  useEffect(() => {
-    const token = localStorage.getItem('adminToken');
-    if (token && isTokenValid(token)) {
-      setIsAuthenticated(true);
-    } else {
-      localStorage.removeItem('adminToken');
-      setIsAuthenticated(false);
+    try {
+      const response = await api.get('/auth/me');
+      if (response.data?.valid && response.data?.admin) {
+        setAdmin(response.data.admin);
+        setIsAuthenticated(true);
+        return true;
+      }
+      logout();
+      return false;
+    } catch {
+      logout();
+      return false;
     }
+  }, [token, logout]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(logout);
+    return () => setUnauthorizedHandler(null);
+  }, [logout]);
+
+  useEffect(() => {
+    // Clear any stale legacy token keys left in localStorage from older builds.
+    localStorage.removeItem('adminToken');
+    localStorage.removeItem('promoToken');
     setLoading(false);
   }, []);
 
-  // ─── LOGIN ───
-  const login = (token) => {
-    if (isTokenValid(token)) {
-      localStorage.setItem('adminToken', token);
-      setIsAuthenticated(true);
-    } else {
-      console.error('❌ Invalid token');
-    }
-  };
-
-  // ─── LOGOUT ───
-  const logout = () => {
-    localStorage.removeItem('adminToken');
-    setIsAuthenticated(false);
-  };
-
   return (
-    <AuthContext.Provider value={{ isAuthenticated, loading, login, logout }}>
+    <AuthContext.Provider value={{ isAuthenticated, admin, loading, login, logout, verifySession }}>
       {children}
     </AuthContext.Provider>
   );

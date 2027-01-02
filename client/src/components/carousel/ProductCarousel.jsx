@@ -28,14 +28,6 @@ const ProductCarousel = () => {
   const prevPage   = () => setCurrentPage(p => (p - 1 + totalPages) % totalPages);
   const goToPage   = (i) => setCurrentPage(i);
 
-  // ─── AUTO-SLIDE ───
-  // useEffect(() => {
-  //   if (totalPages > 1) {
-  //     const t = setInterval(nextPage, 5000);
-  //     return () => clearInterval(t);
-  //   }
-  // }, [totalPages]);
-
   const currentItems = products.slice(currentPage * itemsPerPage, currentPage * itemsPerPage + itemsPerPage);
 
   if (loading) {

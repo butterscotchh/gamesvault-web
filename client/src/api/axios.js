@@ -1,6 +1,17 @@
 import axios from 'axios';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API_URL = import.meta.env.VITE_API_URL || '/api';
+
+let authToken = null;
+let unauthorizedHandler = null;
+
+export const setAuthToken = (token) => {
+  authToken = token || null;
+};
+
+export const setUnauthorizedHandler = (handler) => {
+  unauthorizedHandler = typeof handler === 'function' ? handler : null;
+};
 
 // ============ INSTANCE UNTUK PROTECTED ROUTES ============
 const api = axios.create({
@@ -8,36 +19,31 @@ const api = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 10000,
+  timeout: 15000,
 });
 
 // ─── INTERCEPTOR REQUEST ───
 api.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('adminToken');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+    if (authToken) {
+      config.headers.Authorization = `Bearer ${authToken}`;
+    }
+    if (config.data instanceof FormData) {
+      delete config.headers['Content-Type'];
     }
     return config;
   },
-  (error) => {
-    console.error('❌ Request interceptor error:', error);
-    return Promise.reject(error);
-  }
+  (error) => Promise.reject(error)
 );
 
 // ─── INTERCEPTOR RESPONSE ───
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      const token = localStorage.getItem('adminToken');
-      if (token) {
-        console.warn('⚠️ Token expired, logging out...');
-        localStorage.removeItem('adminToken');
-        if (window.location.pathname.startsWith('/admin')) {
-          window.location.href = '/login';
-        }
+    if (error.response?.status === 401 && authToken) {
+      authToken = null;
+      if (unauthorizedHandler) {
+        unauthorizedHandler();
       }
     }
     return Promise.reject(error);

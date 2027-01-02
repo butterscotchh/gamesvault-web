@@ -1,11 +1,10 @@
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { LogOut } from 'lucide-react';
 import logo from '../../assets/logo.png';
 import { useAuth } from '../../context/AuthContext';
 import { publicApi } from '../../api/axios';
 import toast from 'react-hot-toast';
-import { jwtDecode } from 'jwt-decode';
 
 const SigilIcon = () => (
   <svg width="12" height="12" viewBox="0 0 12 12" fill="none" style={{ color: '#8a7a60' }}>
@@ -50,49 +49,47 @@ const PromoForm = ({ promoCode, setPromoCode, onSubmit, isLoading, className = '
 const Navbar = () => {
   const [promoCode, setPromoCode] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const { isAuthenticated, logout } = useAuth();
+  const { isAuthenticated, logout, verifySession } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const isAdminPage = location.pathname.startsWith('/admin');
+  const redirectTimerRef = useRef(null);
 
-  // ─── CEK TOKEN VALID ───
-  const isTokenValid = (token) => {
-    if (!token) return false;
-    try {
-      const decoded = jwtDecode(token);
-      return decoded.exp * 1000 > Date.now();
-    } catch {
-      return false;
-    }
-  };
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleRedeem = async (e) => {
     e.preventDefault();
-    if (!promoCode.trim()) {
+    const trimmedCode = promoCode.trim();
+    if (!trimmedCode) {
       toast.error('Masukkan promo code!');
       return;
     }
 
     setIsLoading(true);
     try {
-      const existingToken = localStorage.getItem('adminToken');
-
-      if (existingToken && isTokenValid(existingToken)) {
-        toast.success('Session masih aktif! Redirecting...');
-        setTimeout(() => navigate('/admin'), 1000);
-        setIsLoading(false);
-        setPromoCode('');
-        return;
-      }
-
-      const response = await publicApi.post('/validate-promo', { 
-        code: promoCode.trim() 
+      // Always validate promo code on the server first before checking any active session.
+      const response = await publicApi.post('/validate-promo', {
+        code: trimmedCode,
       });
 
-      if (response.data.success) {
-        toast.success('Promo code valid! Redirecting...');
-        localStorage.setItem('promoToken', response.data.token);
-        setTimeout(() => navigate('/login'), 1000);
+      if (response.data?.success) {
+        const hasValidSession = await verifySession();
+        toast.success(
+          hasValidSession
+            ? 'Promo code valid! Redirecting to admin...'
+            : 'Promo code valid! Redirecting...'
+        );
+        redirectTimerRef.current = setTimeout(() => {
+          navigate(hasValidSession ? '/admin' : '/login');
+        }, 800);
+      } else {
+        toast.error(response.data?.error || 'Kode promo tidak valid!');
       }
     } catch (error) {
       toast.error(error.response?.data?.error || 'Kode promo tidak valid!');
@@ -123,9 +120,9 @@ const Navbar = () => {
               className="flex items-center gap-2.5 shrink-0 cursor-pointer group"
               onClick={() => navigate('/')}
             >
-              <img 
-                src={logo} 
-                alt="GamesVault Logo" 
+              <img
+                src={logo}
+                alt="GamesVault Logo"
                 className="w-8 h-8 object-contain transition-all group-hover:scale-110"
               />
               <div className="flex flex-col leading-none">

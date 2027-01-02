@@ -1,39 +1,32 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
 import toast from 'react-hot-toast';
-import { ArrowLeft, Save } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 
 const AdminSettings = () => {
   const navigate = useNavigate();
-  const { logout } = useAuth();
+  const { admin, logout } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
-  const [loading, setLoading] = useState(true);
-  
+  const redirectTimerRef = useRef(null);
+
   const [formData, setFormData] = useState({
-    currentUsername: '',
     newUsername: '',
     currentPassword: '',
     newPassword: '',
-    confirmPassword: ''
+    confirmPassword: '',
   });
 
   useEffect(() => {
-    const token = localStorage.getItem('adminToken');
-    if (token) {
-      try {
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        setFormData(prev => ({
-          ...prev,
-          currentUsername: payload.username || ''
-        }));
-      } catch (error) {
-        console.error('Error parsing token:', error);
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
       }
-    }
-    setLoading(false);
+    };
   }, []);
+
+  const currentUsername = admin?.username || '';
 
   const handleChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -47,12 +40,18 @@ const AdminSettings = () => {
       return;
     }
 
+    if (formData.newPassword && formData.newPassword.length < 6) {
+      toast.error('Password baru minimal 6 karakter!');
+      return;
+    }
+
     if (formData.newPassword && formData.newPassword !== formData.confirmPassword) {
       toast.error('Password baru tidak cocok!');
       return;
     }
 
-    if (!formData.newUsername && !formData.newPassword) {
+    const trimmedNewUsername = formData.newUsername.trim();
+    if (!trimmedNewUsername && !formData.newPassword) {
       toast.error('Isi minimal satu field (username atau password)!');
       return;
     }
@@ -60,40 +59,25 @@ const AdminSettings = () => {
     setIsLoading(true);
     try {
       const response = await api.put('/admin/settings', {
-        currentUsername: formData.currentUsername,
-        newUsername: formData.newUsername || undefined,
+        newUsername: trimmedNewUsername || undefined,
         currentPassword: formData.currentPassword,
-        newPassword: formData.newPassword || undefined
+        newPassword: formData.newPassword || undefined,
       });
 
-      if (response.data.success) {
+      if (response.data?.success) {
         toast.success('Settings updated!');
-        
-        if (response.data.token) {
-          localStorage.setItem('adminToken', response.data.token);
-        }
-        
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           logout();
           navigate('/login');
           toast('Silakan login ulang!');
-        }, 2000);
+        }, 1200);
       }
     } catch (error) {
-      console.error('Error updating settings:', error);
       toast.error(error.response?.data?.error || 'Gagal update settings!');
     } finally {
       setIsLoading(false);
     }
   };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center" style={{ background: '#f5f0eb' }}>
-        <div style={{ color: '#6a5a4a' }}>Loading...</div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen" style={{ background: '#f5f0eb' }}>
@@ -128,7 +112,7 @@ const AdminSettings = () => {
               </label>
               <input
                 type="text"
-                value={formData.currentUsername}
+                value={currentUsername}
                 disabled
                 className="w-full px-3 py-1.5 border text-sm"
                 style={{ borderColor: '#d5c8b8', background: '#f5f0eb', color: '#8a7a6a' }}

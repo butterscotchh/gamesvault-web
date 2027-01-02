@@ -1,5 +1,8 @@
+import { useState, useEffect } from 'react';
+import { Image as ImageIcon } from 'lucide-react';
 import shopeeLogo from '../../assets/shopee.png';
 import tokpedLogo from '../../assets/tokped.png';
+import { isSafeExternalUrl, isSafeImageSrc } from '../../utils/url';
 
 const SigilMark = () => (
   <svg width="10" height="10" viewBox="0 0 10 10" fill="none" style={{ color: '#8a7a60' }}>
@@ -11,9 +14,15 @@ const SigilMark = () => (
 );
 
 const ProductCard = ({ product }) => {
-  const hasShopee    = product.shopeeLink    && product.shopeeLink    !== '#';
-  const hasTokopedia = product.tokopediaLink && product.tokopediaLink !== '#';
-  const isSold       = product.isSold || false;
+  const [imgFailed, setImgFailed] = useState(false);
+  const hasShopee = isSafeExternalUrl(product.shopeeLink);
+  const hasTokopedia = isSafeExternalUrl(product.tokopediaLink);
+  const hasImage = isSafeImageSrc(product.image) && !imgFailed;
+  const isSold = product.isSold || false;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [product.image]);
 
   return (
     <div
@@ -35,12 +44,25 @@ const ProductCard = ({ product }) => {
 
       {/* Image */}
       <div className="relative overflow-hidden scanlines" style={{ background: '#ccc7b5' }}>
-        <img
-          src={product.image}
-          alt={product.name}
-          className="w-full h-44 object-cover transition-all duration-500 group-hover:scale-105"
-          style={{ opacity: isSold ? 0.35 : 0.92 }}
-        />
+        {hasImage ? (
+          <img
+            src={product.image}
+            alt={product.name}
+            onError={() => setImgFailed(true)}
+            className="w-full h-44 object-cover transition-all duration-500 group-hover:scale-105"
+            style={{ opacity: isSold ? 0.35 : 0.92 }}
+          />
+        ) : (
+          <div
+            className="w-full h-44 flex flex-col items-center justify-center gap-2"
+            style={{ color: '#8a7a60', opacity: isSold ? 0.35 : 0.7 }}
+          >
+            <ImageIcon className="w-8 h-8" />
+            <span style={{ fontFamily: '"VT323", monospace', fontSize: '14px', letterSpacing: '0.1em' }}>
+              NO IMAGE
+            </span>
+          </div>
+        )}
         <div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none"
           style={{ background: 'linear-gradient(135deg, rgba(88,80,70,0.04), transparent)' }} />
 

@@ -3,14 +3,13 @@ import Navbar from '../components/common/Navbar';
 import Footer from '../components/common/Footer';
 import ProductCarousel from '../components/carousel/ProductCarousel';
 import HandheldShowcase from '../components/3D/HandheldShowcase';
-import { Gamepad2, ChevronDown, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import shopeeLogo from '../assets/shopee.png';
 import tokpedLogo from '../assets/tokped.png';
 
 import sigil1 from '../assets/sigils/cybersigilism.png';
 import sigil2 from '../assets/sigils/cybersigilism2.png';
 import sigil3 from '../assets/sigils/cybersigilism3.jpg';
-import sigil4 from '../assets/sigils/cybersigilism4.png';
 import sigil5 from '../assets/sigils/cybersigilism5.png';
 
 const Sigil = ({
@@ -115,8 +114,8 @@ const MainPage = () => {
           <div className="absolute top-0 bottom-0 left-8 w-px pointer-events-none" style={{ background: 'linear-gradient(180deg, transparent, #bfbaa7, transparent)' }} />
           <div className="absolute top-0 bottom-0 right-8 w-px pointer-events-none" style={{ background: 'linear-gradient(180deg, transparent, #bfbaa7, transparent)' }} />
 
-          <Sigil src={sigil1} className="top-[10px] left-[-10px] md:right-6 -translate-y-1/2 opacity-0 lg:block`" size={350} opacity={0} delay="1s" duration="11s" />
-          <Sigil src={sigil5} className="bottom-4 right-2 md:right-6 -translate-y-1/2lg:block" size={350} opacity={0} delay="1s" rotate={180} invert={true} duration="11s" />
+          <Sigil src={sigil1} className="top-[10px] left-[-10px] md:right-6 -translate-y-1/2 opacity-0 lg:block" size={350} opacity={0} delay="1s" duration="11s" />
+          <Sigil src={sigil5} className="bottom-4 right-2 md:right-6 -translate-y-1/2 lg:block" size={350} opacity={0} delay="1s" rotate={180} duration="11s" />
 
 
           <div className="relative z-10 text-center px-4 max-w-4xl mx-auto">
